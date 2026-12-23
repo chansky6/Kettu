@@ -327,6 +327,7 @@ import {
   toolsFile,
   trustedSource,
 } from './mcp-router/tool-changes'
+import { CodexProviderCatalogs } from './codex/provider-catalog'
 import type { CodexRequest } from './codex/rpc'
 import { OwnPluginsService } from './marketplace/own-plugins'
 import { MarketSkillsService, skillFor, skillsCatalogFile } from './marketplace/skills'
@@ -3222,6 +3223,12 @@ export class AgentHost {
         this.providerLibrary.onChange(listener),
       ),
       harnessHomes: path.join(options.userDataPath, 'harness-homes'),
+      codexCatalogs: new CodexProviderCatalogs(
+        path.join(options.userDataPath, 'state', 'codex-model-catalogs'),
+        platform,
+        (agentId) => this.agents.harnessProgram(agentId),
+        (message) => this.diagnostics.log('warn', message),
+      ),
       backups: new SealedConfigBackups({
         folder: path.join(options.userDataPath, 'provider-terminal-backups'),
         ledger: providerTerminalBackupsFile(options.userDataPath, log),

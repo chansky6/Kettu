@@ -5776,6 +5776,40 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     expect(logs.some((line) => line.includes(omitted))).toBe(true)
   })
 
+  it.each([950000, 258400])(
+    'checks the effective provider window once for %i tokens',
+    async (size) => {
+      const { server, connection } = await connect()
+      const opened = await connection.newSession('/project', {
+        providerLaunch: {
+          env: {},
+          codexThreadConfig: {
+            modelProvider: 'kettu_test',
+            model: 'glm-5.4',
+            config: { model_context_window: 1000000, model_catalog_json: '/models.json' },
+          },
+        },
+      })
+      const target = threadTarget()
+      connection.register(opened.sessionId, target.target)
+      const threadId = opened.sessionId
+      server.notify('turn/started', { threadId, turn: turn('t') })
+      const tokens = usage(10, 8, 0, 2)
+      for (let i = 0; i < 2; i++) {
+        server.notify('thread/tokenUsage/updated', {
+          threadId,
+          turnId: 't',
+          tokenUsage: { total: tokens, last: tokens, modelContextWindow: size },
+        })
+      }
+      server.notify('warning', { threadId, message: 'End of updates' })
+      const notices = () => target.entries().filter((entry) => entry.kind === 'notice')
+      await until(() => notices().some((entry) => entry.title === 'End of updates'))
+      expect(notices()).toHaveLength(size === 950000 ? 1 : 2)
+      if (size === 258400) expect(notices()[0].title).toMatch(/1000000.*258400/)
+    },
+  )
+
   it('suppresses missing model metadata warnings on custom provider sessions while preserving them on official sessions (#5308)', async () => {
     const { server, connection, logs } = await connect()
     const metadataWarning =

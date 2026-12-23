@@ -1,4 +1,6 @@
 import { randomBytes } from 'node:crypto'
+import { parse as parseToml } from '@decimalturn/toml-patch'
+import { CodexProviderCatalogs } from '../codex/provider-catalog'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -17,6 +19,7 @@ import {
   buildOfficialClaudeIsolationEnv,
   buildOpenCodeProviderEntry,
   buildSessionProviderLaunch,
+  clearManagedCodexProviderConfig,
   clearTerminalProviderConfig,
   inspectClaudeNativeEndpoint,
   mergeOpenCodeConfigContent,
@@ -90,6 +93,60 @@ afterEach(async () => {
 })
 
 describe('静态模型服务商 adapters（直连、本机反代、终端直写与只读发现）', () => {
+  it('writes and clears only Kettu-owned Codex catalogs, including isolated agent homes', async () => {
+    const root = await makeTempDir()
+    const provider = makeProvider()
+    const binding = { providerId: provider.id, mainModel: 'deepseek-chat', contextWindow: 1000000 }
+    const codexCatalogs = new CodexProviderCatalogs(
+      path.join(root, 'catalogs'),
+      process.platform as 'darwin' | 'linux' | 'win32',
+      async () => ({ program: 'codex', env: {} }),
+      () => {},
+      async (_, args) => (args[0] === '--version' ? '0.179.0' : '{"models":[{"slug":"gpt-5.5"}]}'),
+    )
+    const ctx = {
+      agentId: 'codex',
+      harnessId: 'codex',
+      platform: process.platform as 'darwin' | 'linux' | 'win32',
+      home: root,
+      env: {},
+      backups: makeBackups(root),
+      codexCatalogs,
+    } as const
+    const save = () =>
+      writeTerminalProviderConfig({
+        ...ctx,
+        provider,
+        binding,
+        token: 'private-test-token',
+        protocol: 'responses',
+        baseUrl: 'https://example.org/v1',
+      })
+    const { file } = await save()
+    const read = async () => parseToml(await readFile(file, 'utf8')) as Record<string, unknown>
+    const first = await read()
+    expect(first.model_context_window).toBe(1000000)
+    expect(codexCatalogs.owns(first.model_catalog_json)).toBe(true)
+    const catalog = await readFile(String(first.model_catalog_json), 'utf8')
+    expect(catalog).not.toContain('private-test-token')
+    expect(JSON.parse(catalog).models).toContainEqual(
+      expect.objectContaining({ slug: 'deepseek-chat', context_window: 1000000 }),
+    )
+    binding.contextWindow = 500000
+    await save()
+    expect((await read()).model_catalog_json).not.toBe(first.model_catalog_json)
+    await clearTerminalProviderConfig({ ...ctx, providerId: provider.id })
+    expect(await read()).not.toHaveProperty('model_catalog_json')
+    await save()
+    await clearManagedCodexProviderConfig(ctx)
+    expect(await read()).not.toHaveProperty('model_catalog_json')
+    await writeFile(file, 'model_catalog_json = "personal.json"\n')
+    await save()
+    expect((await read()).model_catalog_json).toBe('personal.json')
+    await clearTerminalProviderConfig({ ...ctx, providerId: provider.id })
+    expect((await read()).model_catalog_json).toBe('personal.json')
+  })
+
   it('Claude Code 严格按 bearer / x-api-key / none 与 headers 直连上游', () => {
     const bearerSpec = buildSessionProviderLaunch({
       harnessId: 'claude-code',

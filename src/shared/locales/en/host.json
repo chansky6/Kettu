@@ -1209,6 +1209,7 @@
     }
   },
   "codex": {
+    "contextWindowMismatch": "The configured context window is {{configured}} tokens. Codex reports {{actual}} usable tokens.",
     "signInNeeded": "Sign in to Codex with `codex login` in a terminal",
     "turnFailed": "The turn failed",
     "noForkPoint": "Codex can't find this reply in its history",

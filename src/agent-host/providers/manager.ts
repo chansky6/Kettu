@@ -28,6 +28,7 @@ import {
 } from '@shared/providers'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { ProtocolConversionError, type ProtocolBridgeSupervisor } from '../bridge'
+import type { CodexProviderCatalogs } from '../codex/provider-catalog'
 import type { SealedConfigBackups, SealedConfigBackupSummary } from '../config-backup'
 import { AgentRequestError } from '../connection'
 import { getEnv, type Env } from '../find-command'
@@ -42,6 +43,7 @@ import {
   inspectClaudeNativeEndpoint,
   inspectCodexManagedProvider,
   mergeOpenCodeConfigContent,
+  prepareCodexCatalog,
   readPiUserCompat,
   resolveBindingContextWindow,
   resolveRequiredProviderRoute,
@@ -91,6 +93,7 @@ export interface AgentProviderManagerDeps {
   bridge?: ProtocolBridgeSupervisor
   /** Kettu's folder for the homes a harness on a provider runs with instead of the user's. */
   harnessHomes?: string
+  codexCatalogs?: CodexProviderCatalogs
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
   onChange?: (
     agentId: AgentId,
@@ -247,6 +250,7 @@ export class AgentProviderManager {
     return {
       agentId,
       harnessId,
+      codexCatalogs: this.deps.codexCatalogs,
       env: this.deps.agents.envOf(agentId),
       platform: this.deps.platform,
       home: this.deps.home,
@@ -1652,6 +1656,16 @@ export class AgentProviderManager {
     const modelMeta = routeModelOf(provider, resolvedModel)
     const route = resolveRequiredProviderRoute(harnessId, provider, binding, modelMeta)
 
+    const codexCatalog =
+      harnessId === 'codex'
+        ? await prepareCodexCatalog(
+            this.deps.codexCatalogs,
+            params.agentId,
+            provider,
+            binding,
+            resolvedModel.trim(),
+          )
+        : null
     const piUserCompat =
       harnessId === 'pi'
         ? await readPiUserCompat(
@@ -1684,6 +1698,7 @@ export class AgentProviderManager {
           apiKey,
           user: this.userContext(params.agentId),
           piUserCompat,
+          codexCatalog,
         }),
         params.projectTrusted,
       )
@@ -1757,6 +1772,7 @@ export class AgentProviderManager {
           apiKey: lease.token,
           user: this.userContext(params.agentId),
           piUserCompat,
+          codexCatalog,
         }),
         params.projectTrusted,
       )

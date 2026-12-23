@@ -121,8 +121,7 @@ export function isOmittedServiceTierWarningMessage(message: string): boolean {
 }
 
 // Benign runtime notice Codex emits on every turn of a custom/third-party model provider session
-// whose model ID is not in Codex's built-in OpenAI catalog; Kettu passes `model_context_window`
-// from the provider config.
+// whose model ID is not in the active catalog. Check the actual window on the first usage report.
 const MISSING_MODEL_METADATA_WARNING =
   /^Model metadata for `[^`]+` not found\.\s*Defaulting to fallback metadata;\s*this can degrade performance and cause issues\.$/i
 

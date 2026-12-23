@@ -888,6 +888,7 @@ interface ThreadRecord {
   sampling: number
   /** Tunable effort levels from a third-party provider model when absent from Codex's catalog. */
   customEffortLevels?: readonly string[]
+  pendingWindowCheck?: { model: string; configured: number; effective: number }
   /**
    * True while this thread follows Codex's own resolved config (`~/.codex/config.toml`) instead of
    * an explicit Kettu mode override. While true, turns omit hardcoded permission overrides so
@@ -1775,6 +1776,7 @@ export class CodexConnection implements AgentConnection {
     additionalDirectories?: readonly string[],
     customProvider?: boolean,
     customEffortLevels?: readonly string[],
+    codexProvider?: NonNullable<SessionOptions['providerLaunch']>['codexThreadConfig'],
   ): Promise<ThreadRecord> {
     const models = await this.listModels()
     this.rereadModels()
@@ -1827,6 +1829,14 @@ export class CodexConnection implements AgentConnection {
       seen?.modelProvider ||
       null
     record.customEffortLevels = resolvedCustomEffortLevels
+    const configured = codexProvider?.config.model_context_window
+    if (!record.hidden && codexProvider && typeof configured === 'number') {
+      record.pendingWindowCheck = {
+        model: codexProvider.model,
+        configured,
+        effective: Math.floor((configured * (codexProvider.effectiveContextPercent ?? 95)) / 100),
+      }
+    }
     record.nativePolicy = {
       approvalPolicy: response.approvalPolicy,
       approvalsReviewer: response.approvalsReviewer,
@@ -1970,6 +1980,7 @@ export class CodexConnection implements AgentConnection {
           response.modelProvider ?? response.thread.modelProvider ?? explicitProvider,
         ),
       options.providerLaunch?.effortLevels,
+      codexProvider,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
     if (!codexProvider && !record.customProvider && effectiveResponse.serviceTier === null) {
@@ -2078,6 +2089,7 @@ export class CodexConnection implements AgentConnection {
           response.modelProvider ?? response.thread.modelProvider ?? explicitProvider,
         ),
       options.providerLaunch?.effortLevels,
+      codexProvider,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
     if (
@@ -2536,6 +2548,7 @@ export class CodexConnection implements AgentConnection {
       options.additionalDirectories ?? [],
       isCustom,
       customEffortLevels,
+      codexProvider,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
     if (resolvedModeId !== null) {
@@ -2825,6 +2838,7 @@ export class CodexConnection implements AgentConnection {
       [],
       isCustom,
       customEffortLevels,
+      codexProvider,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
     if (ask.lightweight) {
@@ -4045,6 +4059,19 @@ export class CodexConnection implements AgentConnection {
     if (!running || !last || (params.turnId && params.turnId !== running.id)) return
     // Codex reports a compaction with a total but no input or output, and leaves it out of its own.
     if (last.inputTokens === 0 && last.outputTokens === 0) return
+    const check = record.pendingWindowCheck
+    const actual = usage.modelContextWindow
+    if (check && actual && actual > 0) {
+      record.pendingWindowCheck = undefined
+      if (
+        check.model === record.settings.model &&
+        actual !== check.effective &&
+        actual !== check.configured
+      ) {
+        const message = t('codex.contextWindowMismatch', { configured: check.configured, actual })
+        this.deliver(threadId, { method: 'warning', params: { threadId, message } })
+      }
+    }
     // Codex may report a request again; the thread's total only moves with a new one.
     if (counted && usage.total && sameUsage(counted, usage.total)) return
     running.usage = addUsage(running.usage, last)

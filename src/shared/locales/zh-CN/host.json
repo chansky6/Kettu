@@ -1197,6 +1197,7 @@
     }
   },
   "codex": {
+    "contextWindowMismatch": "已配置的上下文窗口为 {{configured}} 个 token，Codex 实际报告可用 {{actual}} 个 token。",
     "signInNeeded": "请在终端里运行 `codex login` 登录 Codex",
     "turnFailed": "这一轮失败了",
     "noForkPoint": "Codex 在它的历史里找不到这条回复",

@@ -7,6 +7,7 @@ import { encodeProviderModelChoice, type AgentProvidersConfig } from '@shared/ag
 import type { ModelProvider } from '@shared/providers'
 import type { AgentId } from '@shared/thread'
 import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
+import { CodexProviderCatalogs } from '../codex/provider-catalog'
 import { AgentRequestError } from '../connection'
 import { AgentProviderManager } from './manager'
 import type { ImportProviderPayload, ProviderLibraryPort } from './port'
@@ -1127,6 +1128,109 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
       model: { name: 'gemini-4-hydrogen' },
       advanced: { ignoreLocalEnv: true },
     })
+  })
+
+  it('keeps the bundled Codex models and refreshes custom windows without mutating live catalogs', async () => {
+    const root = await makeTempDir()
+    const official = {
+      slug: 'gpt-5.5',
+      context_window: 272000,
+      upgrade: { model: 'next' },
+      service_tiers: ['fast'],
+      effective_context_window_percent: 95,
+    }
+    const provider = makeProvider({ endpoints: { responses: 'https://gateway.example.com/v1' } })
+    const main = { ...provider.models[0], id: 'glm-5.4', contextWindow: 1000000 }
+    provider.models = [
+      main,
+      { ...main, id: 'disabled', enabled: false },
+      { ...main, id: 'other', contextWindow: 128000 },
+    ]
+    let version = '0.179.0'
+    let reads = 0
+    const catalogs = new CodexProviderCatalogs(
+      root,
+      'darwin',
+      async () => ({ program: 'codex', env: {} }),
+      () => {},
+      async (_, args) => {
+        if (args[0] === '--version') return version
+        expect(args).toEqual(['debug', 'models', '--bundled'])
+        reads++
+        return version === 'old'
+          ? '{}'
+          : JSON.stringify({ models: [official, { slug: 'gpt-6.3-astra' }] })
+      },
+    )
+    const binding = {
+      providerId: provider.id,
+      mainModel: main.id,
+      contextWindow: null as number | null,
+    }
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: () => 'codex',
+        nameOf: () => 'Codex',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['codex'],
+      },
+      persistence: {
+        read: () => ({ bindings: [binding] }),
+        write: async () => {},
+        readAll: () => ({}),
+      },
+      platform: 'darwin',
+      home: root,
+      codexCatalogs: catalogs,
+      port: {
+        listProviders: async () => [provider],
+        getProvider: async () => provider,
+        listPresets: async () => [],
+        readProviderKey: async () => 'test-secret',
+        importProvider: async () => provider,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => randomBytes(32),
+      }),
+    })
+    const launch = async () =>
+      (
+        await manager.prepareSessionLaunch({
+          agentId: 'codex',
+          providerId: provider.id,
+          model: main.id,
+        })
+      ).launch.codexThreadConfig!.config
+    const first = await launch()
+    expect(first.model_context_window).toBe(1000000)
+    const file = String(first.model_catalog_json)
+    const original = await readFile(file, 'utf8')
+    expect(original).not.toContain('test-secret')
+    expect(JSON.parse(original).models).toEqual([
+      official,
+      { slug: 'gpt-6.3-astra' },
+      expect.objectContaining({
+        slug: main.id,
+        context_window: 1000000,
+        max_context_window: 1000000,
+        upgrade: null,
+        service_tiers: [],
+      }),
+      expect.objectContaining({ slug: 'other', context_window: 128000 }),
+    ])
+    binding.contextWindow = 500000
+    const second = await launch()
+    expect(second.model_context_window).toBe(500000)
+    expect(second.model_catalog_json).not.toBe(file)
+    expect(await readFile(file, 'utf8')).toBe(original)
+    expect(reads).toBe(1)
+    version = 'old'
+    expect(await launch()).not.toHaveProperty('model_catalog_json')
+    expect(reads).toBe(2)
   })
 
   it('resolves providerLaunch for lightweight tasks across defaultSelection, preferredProvider, fastModel, and auth_required fallback (#5545)', async () => {

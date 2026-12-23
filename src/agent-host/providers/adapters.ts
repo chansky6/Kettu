@@ -43,6 +43,7 @@ import {
   isOfficialOpenAIEndpoint,
   resolveCodexHome,
 } from '../codex/originator'
+import type { CodexProviderCatalogs, ProviderCatalog } from '../codex/provider-catalog'
 import type { SealedConfigBackups } from '../config-backup'
 import { getEnv, type Env } from '../find-command'
 import { openCodeUserConfigFiles } from '../opencode/config-fingerprint'
@@ -96,6 +97,7 @@ export const CLAUDE_PROVIDER_ENV_KEYS = [
 export const PI_PROVIDERS_ENV = 'KETTU_MODEL_PROVIDERS'
 
 export interface SessionProviderLaunchInput {
+  codexCatalog?: ProviderCatalog | null
   harnessId: HarnessId
   provider: ModelProvider
   binding: AgentProviderBinding
@@ -200,6 +202,7 @@ export interface SessionProviderLaunchSpec {
   claudeFlagEnv?: Record<string, string>
   /** Codex `thread/start` / `thread/resume` 的 `config` 覆盖与 provider 标识。 */
   codexThreadConfig?: {
+    effectiveContextPercent?: number
     modelProvider: string
     model: string
     config: Record<string, unknown>
@@ -225,6 +228,7 @@ export interface SessionProviderLaunchSpec {
 }
 
 export interface TerminalConfigContext {
+  codexCatalogs?: CodexProviderCatalogs
   agentId: AgentId
   harnessId: HarnessId
   env: Env
@@ -329,6 +333,25 @@ export function resolveBindingContextWindow(
     return found.contextWindow
   }
   return null
+}
+
+export async function prepareCodexCatalog(
+  catalogs: CodexProviderCatalogs | undefined,
+  agentId: AgentId,
+  provider: ModelProvider,
+  binding: AgentProviderBinding,
+  model: string,
+): Promise<ProviderCatalog | null> {
+  if (!catalogs) return null
+  const ids = new Set(provider.models.filter((m) => m.enabled).map((m) => m.id))
+  // A pinned model can be absent from the provider's current list.
+  ids.add(model)
+  const windows = new Map<string, number>()
+  for (const id of ids) {
+    const size = resolveBindingContextWindow(provider, binding, id)
+    if (id && size && Number.isSafeInteger(size)) windows.set(id, size)
+  }
+  return catalogs.prepare(agentId, model, windows)
 }
 
 function piApiForProtocol(
@@ -860,6 +883,7 @@ export function buildSessionProviderLaunch(
         // 第三方模型服务商会话重置 service_tier，避免用户 ~/.codex/config.toml 中的 `fast` 泄漏并触发不支持告警。
         service_tier: 'default',
         ...(contextWindow ? { model_context_window: contextWindow } : {}),
+        ...(input.codexCatalog ? { model_catalog_json: input.codexCatalog.file } : {}),
         model_providers: {
           [providerKey]: entry,
         },
@@ -867,6 +891,7 @@ export function buildSessionProviderLaunch(
       return {
         env: { [CODEX_ORIGINATOR_ENV]: CODEX_CLI_ORIGINATOR },
         codexThreadConfig: {
+          ...(input.codexCatalog ? { effectiveContextPercent: input.codexCatalog.percent } : {}),
           modelProvider: providerKey,
           model,
           config,
@@ -1411,6 +1436,16 @@ export async function writeTerminalProviderConfig(
   const contextWindow = resolveBindingContextWindow(params.provider, params.binding, model)
   const providerKey = managedProviderKey(params.provider.id)
   const customHeaders = sanitizeCustomHeaders(params.provider.headers)
+  const catalog =
+    params.harnessId === 'codex'
+      ? await prepareCodexCatalog(
+          params.codexCatalogs,
+          params.agentId,
+          params.provider,
+          params.binding,
+          model,
+        )
+      : null
 
   const { backupId, written } = await params.backups.writeFile({
     agentId: params.agentId,
@@ -1475,6 +1510,15 @@ export async function writeTerminalProviderConfig(
           nextObj.model_provider = providerKey
           nextObj.model = model
           if (contextWindow) nextObj.model_context_window = contextWindow
+          else if (nonEmpty(parsed.model_provider)?.startsWith('kettu_'))
+            delete nextObj.model_context_window
+          if (
+            nextObj.model_catalog_json === undefined ||
+            params.codexCatalogs?.owns(nextObj.model_catalog_json)
+          ) {
+            if (catalog) nextObj.model_catalog_json = catalog.file
+            else delete nextObj.model_catalog_json
+          }
           const next = text.trim() === '' ? stringifyToml(nextObj) : patchToml(text, nextObj)
           return next.endsWith('\n') ? next : `${next}\n`
         }
@@ -1643,6 +1687,8 @@ export async function clearManagedCodexProviderConfig(
         delete nextObj.model_provider
         delete nextObj.model
         delete nextObj.model_context_window
+        if (params.codexCatalogs?.owns(nextObj.model_catalog_json))
+          delete nextObj.model_catalog_json
         changed = true
       }
       if (!changed) return null
@@ -1708,6 +1754,8 @@ export async function clearTerminalProviderConfig(params: TerminalClearParams): 
             delete nextObj.model_provider
             delete nextObj.model
             delete nextObj.model_context_window
+            if (params.codexCatalogs?.owns(nextObj.model_catalog_json))
+              delete nextObj.model_catalog_json
             changed = true
           }
           if (!changed) return null
